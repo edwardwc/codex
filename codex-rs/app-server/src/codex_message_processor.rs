@@ -771,8 +771,19 @@ impl CodexMessageProcessor {
     }
 
     fn clear_plugin_related_caches(&self) {
-        self.thread_manager.plugins_manager().clear_cache();
+        let plugins_manager = self.thread_manager.plugins_manager();
+        plugins_manager.clear_cache();
+        plugins_manager.clear_remote_installed_plugins_cache();
         self.thread_manager.skills_manager().clear_cache();
+    }
+
+    fn clear_remote_plugin_auth_state_for_thread_manager(thread_manager: &Arc<ThreadManager>) {
+        if thread_manager
+            .plugins_manager()
+            .clear_remote_installed_plugins_cache()
+        {
+            thread_manager.skills_manager().clear_cache();
+        }
     }
 
     fn current_account_updated_notification(&self) -> AccountUpdatedNotification {
@@ -1568,6 +1579,7 @@ impl CodexMessageProcessor {
         let active_login = self.active_login.clone();
         let auth_manager = self.auth_manager.clone();
         let config_manager = self.config_manager.clone();
+        let thread_manager = Arc::clone(&self.thread_manager);
         let chatgpt_base_url = self.config.chatgpt_base_url.clone();
         let auth_url = server.auth_url.clone();
         tokio::spawn(async move {
@@ -1585,6 +1597,9 @@ impl CodexMessageProcessor {
                 }
             };
 
+            if success {
+                Self::clear_remote_plugin_auth_state_for_thread_manager(&thread_manager);
+            }
             Self::send_chatgpt_login_completion_notifications(
                 &outgoing_clone,
                 auth_manager,
@@ -1644,6 +1659,7 @@ impl CodexMessageProcessor {
         let active_login = self.active_login.clone();
         let auth_manager = self.auth_manager.clone();
         let config_manager = self.config_manager.clone();
+        let thread_manager = Arc::clone(&self.thread_manager);
         let chatgpt_base_url = self.config.chatgpt_base_url.clone();
         tokio::spawn(async move {
             let (success, error_msg) = tokio::select! {
@@ -1658,6 +1674,9 @@ impl CodexMessageProcessor {
                 }
             };
 
+            if success {
+                Self::clear_remote_plugin_auth_state_for_thread_manager(&thread_manager);
+            }
             Self::send_chatgpt_login_completion_notifications(
                 &outgoing_clone,
                 auth_manager,
@@ -1790,6 +1809,8 @@ impl CodexMessageProcessor {
     }
 
     async fn send_login_success_notifications(&self, login_id: Option<Uuid>) {
+        Self::clear_remote_plugin_auth_state_for_thread_manager(&self.thread_manager);
+
         let payload_login_completed = AccountLoginCompletedNotification {
             login_id: login_id.map(|id| id.to_string()),
             success: true,
@@ -1864,6 +1885,8 @@ impl CodexMessageProcessor {
                 });
             }
         }
+
+        Self::clear_remote_plugin_auth_state_for_thread_manager(&self.thread_manager);
 
         // Reflect the current auth method after logout (likely None).
         Ok(self
