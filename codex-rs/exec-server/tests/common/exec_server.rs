@@ -60,6 +60,10 @@ pub(crate) async fn exec_server() -> anyhow::Result<ExecServerHarness> {
     exec_server_with_env(std::iter::empty::<(&str, &str)>()).await
 }
 
+pub(crate) async fn exec_server_with_missing_helper() -> anyhow::Result<ExecServerHarness> {
+    exec_server_with_env([("CODEX_EXEC_SERVER_TEST_MISSING_LINUX_SANDBOX", "1")]).await
+}
+
 pub(crate) async fn exec_server_with_env<I, K, V>(env: I) -> anyhow::Result<ExecServerHarness>
 where
     I: IntoIterator<Item = (K, V)>,

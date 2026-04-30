@@ -4,6 +4,7 @@ mod process_handler;
 mod processor;
 mod registry;
 mod session_registry;
+pub(crate) mod status;
 mod transport;
 
 pub(crate) use handler::ExecServerHandler;

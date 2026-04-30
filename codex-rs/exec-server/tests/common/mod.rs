@@ -162,7 +162,7 @@ fn maybe_run_exec_server_from_test_binary(guard: Option<&TestBinaryDispatchGuard
     };
     let runtime_paths = match ExecServerRuntimePaths::new(
         current_exe.clone(),
-        linux_sandbox_exe(guard, &current_exe),
+        test_override_linux_sandbox_exe().or_else(|| linux_sandbox_exe(guard, &current_exe)),
     ) {
         Ok(runtime_paths) => runtime_paths,
         Err(error) => {
@@ -189,6 +189,14 @@ fn maybe_run_exec_server_from_test_binary(guard: Option<&TestBinaryDispatchGuard
         }
     };
     std::process::exit(exit_code);
+}
+
+fn test_override_linux_sandbox_exe() -> Option<PathBuf> {
+    if env::var_os("CODEX_EXEC_SERVER_TEST_MISSING_LINUX_SANDBOX").is_some() {
+        Some(env::temp_dir().join("codex-missing-linux-sandbox-for-readyz-test"))
+    } else {
+        None
+    }
 }
 
 fn linux_sandbox_exe(
