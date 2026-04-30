@@ -104,6 +104,7 @@ use codex_app_server_protocol::McpServerElicitationRequest;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::McpServerStatusDetail;
 use codex_app_server_protocol::ModelVerification as AppServerModelVerification;
+use codex_app_server_protocol::ProviderAuthProgressNotification;
 use codex_app_server_protocol::RateLimitReachedType;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
@@ -6245,6 +6246,9 @@ impl ChatWidget {
                         .collect(),
                 })
             }
+            ServerNotification::ProviderAuthProgress(notification) => {
+                self.on_provider_auth_progress(notification);
+            }
             ServerNotification::HookStarted(notification) => {
                 self.on_hook_started(notification.run);
             }
@@ -9796,6 +9800,29 @@ impl ChatWidget {
     pub(crate) fn add_info_message(&mut self, message: String, hint: Option<String>) {
         self.add_to_history(history_cell::new_info_event(message, hint));
         self.request_redraw();
+    }
+
+    fn on_provider_auth_progress(&mut self, notification: ProviderAuthProgressNotification) {
+        let Some(url) = notification.url else {
+            self.add_info_message(notification.message, /*hint*/ None);
+            return;
+        };
+
+        let mut spans = vec!["• ".dim()];
+        if let Some((prefix, suffix)) = notification.message.split_once(&url) {
+            if !prefix.is_empty() {
+                spans.push(prefix.to_string().into());
+            }
+            spans.push(url.cyan().underlined());
+            if !suffix.is_empty() {
+                spans.push(suffix.to_string().into());
+            }
+        } else {
+            spans.push(notification.message.into());
+            spans.push(" ".into());
+            spans.push(url.cyan().underlined());
+        }
+        self.add_plain_history_lines(vec![Line::from(spans)]);
     }
 
     pub(crate) fn add_memories_enable_notice(&mut self) {

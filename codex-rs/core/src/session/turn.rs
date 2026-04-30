@@ -71,6 +71,8 @@ use codex_hooks::HookEvent;
 use codex_hooks::HookEventAfterAgent;
 use codex_hooks::HookPayload;
 use codex_hooks::HookResult;
+use codex_model_provider::AwsAuthEvent;
+use codex_model_provider::AwsAuthEventSink;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
@@ -90,6 +92,7 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::PlanDeltaEvent;
+use codex_protocol::protocol::ProviderAuthProgressEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
 use codex_protocol::protocol::TurnDiffEvent;
@@ -1437,6 +1440,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<String> {
         | EventMsg::RealtimeConversationClosed(_)
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
+        | EventMsg::ProviderAuthProgress(_)
         | EventMsg::ContextCompacted(_)
         | EventMsg::ThreadRolledBack(_)
         | EventMsg::TurnStarted(_)
@@ -1830,8 +1834,9 @@ async fn try_run_sampling_request(
         turn_context.model_info.slug.as_str(),
         turn_context.provider.info().name.as_str(),
     );
+    let auth_events = provider_auth_event_sink(Arc::clone(&sess), Arc::clone(&turn_context));
     let mut stream = client_session
-        .stream(
+        .stream_with_auth_events(
             prompt,
             &turn_context.model_info,
             &turn_context.session_telemetry,
@@ -1840,6 +1845,7 @@ async fn try_run_sampling_request(
             turn_context.config.service_tier,
             turn_metadata_header,
             &inference_trace,
+            Some(auth_events),
         )
         .instrument(trace_span!("stream_request"))
         .or_cancel(&cancellation_token)
@@ -2229,6 +2235,74 @@ async fn try_run_sampling_request(
     }
 
     outcome
+}
+
+fn provider_auth_event_sink(
+    sess: Arc<Session>,
+    turn_context: Arc<TurnContext>,
+) -> AwsAuthEventSink {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AwsAuthEvent>();
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let progress =
+                provider_auth_progress_event(turn_context.provider.info().name.clone(), event);
+            sess.send_event(&turn_context, EventMsg::ProviderAuthProgress(progress))
+                .await;
+        }
+    });
+    Arc::new(move |event| {
+        let _ = tx.send(event);
+    })
+}
+
+fn provider_auth_progress_event(
+    provider: String,
+    event: AwsAuthEvent,
+) -> ProviderAuthProgressEvent {
+    let (message, url) = match event {
+        AwsAuthEvent::ResolvingCredentials { profile, .. } => {
+            let target = profile
+                .as_deref()
+                .map(|profile| format!(" for profile {profile}"))
+                .unwrap_or_default();
+            (format!("Resolving AWS credentials{target}..."), None)
+        }
+        AwsAuthEvent::CredentialProcessStarted { profile, .. } => (
+            format!("Running AWS credential process for profile {profile}..."),
+            None,
+        ),
+        AwsAuthEvent::CredentialProcessStderrLine { line, .. } => {
+            let url = first_url(&line);
+            let message = match url.as_ref() {
+                Some(url) => format!("AWS login required: {url}"),
+                None => line,
+            };
+            (message, url)
+        }
+        AwsAuthEvent::CredentialsResolved { profile } => {
+            let target = profile
+                .as_deref()
+                .map(|profile| format!(" for profile {profile}"))
+                .unwrap_or_default();
+            (format!("Resolved AWS credentials{target}."), None)
+        }
+    };
+    ProviderAuthProgressEvent {
+        provider,
+        message,
+        url,
+    }
+}
+
+fn first_url(line: &str) -> Option<String> {
+    let start = line.find("https://").or_else(|| line.find("http://"))?;
+    let url = line[start..]
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ';' | ')' | ']'))
+        .to_string();
+    (!url.is_empty()).then_some(url)
 }
 
 pub(crate) fn get_last_assistant_message_from_turn(responses: &[ResponseItem]) -> Option<String> {

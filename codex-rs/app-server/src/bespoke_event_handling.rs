@@ -49,6 +49,7 @@ use codex_app_server_protocol::NetworkPolicyRuleAction as V2NetworkPolicyRuleAct
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PermissionsRequestApprovalParams;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
+use codex_app_server_protocol::ProviderAuthProgressNotification;
 use codex_app_server_protocol::RawResponseItemCompletedNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
@@ -1340,6 +1341,18 @@ pub(crate) async fn apply_bespoke_event_handling(
                 &outgoing,
             )
             .await;
+        }
+        EventMsg::ProviderAuthProgress(provider_auth_progress_event) => {
+            let notification = ProviderAuthProgressNotification {
+                thread_id: conversation_id.to_string(),
+                turn_id: event_turn_id,
+                provider: provider_auth_progress_event.provider,
+                message: provider_auth_progress_event.message,
+                url: provider_auth_progress_event.url,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ProviderAuthProgress(notification))
+                .await;
         }
         EventMsg::ShutdownComplete => {
             thread_watch_manager

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use codex_api::Provider;
 use codex_api::SharedAuthProvider;
+use codex_aws_auth::AwsAuthEventSink;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderAwsAuthInfo;
@@ -88,7 +89,14 @@ impl ModelProvider for AmazonBedrockModelProvider {
     }
 
     async fn api_auth(&self) -> Result<SharedAuthProvider> {
-        resolve_provider_auth(&self.aws).await
+        resolve_provider_auth(&self.aws, /*events*/ None).await
+    }
+
+    async fn api_auth_with_events(
+        &self,
+        events: Option<AwsAuthEventSink>,
+    ) -> Result<SharedAuthProvider> {
+        resolve_provider_auth(&self.aws, events).await
     }
 
     fn models_manager(

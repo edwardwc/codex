@@ -5,6 +5,7 @@ use codex_api::AuthProvider;
 use codex_api::SharedAuthProvider;
 use codex_aws_auth::AwsAuthContext;
 use codex_aws_auth::AwsAuthError;
+use codex_aws_auth::AwsAuthEventSink;
 use codex_aws_auth::AwsRequestToSign;
 use codex_client::Request;
 use codex_client::RequestBody;
@@ -29,6 +30,7 @@ pub(super) enum BedrockAuthMethod {
 
 pub(super) async fn resolve_auth_method(
     aws: &ModelProviderAwsAuthInfo,
+    events: Option<AwsAuthEventSink>,
 ) -> Result<BedrockAuthMethod> {
     if let Some(token) = bearer_token_from_env() {
         let region = bearer_token_region_from_config(aws)?;
@@ -36,7 +38,7 @@ pub(super) async fn resolve_auth_method(
     }
 
     let config = aws_auth_config(aws);
-    let context = AwsAuthContext::load(config)
+    let context = AwsAuthContext::load_with_events(config, events)
         .await
         .map_err(aws_auth_error_to_codex_error)?;
     Ok(BedrockAuthMethod::AwsSdkAuth { context })
@@ -44,8 +46,9 @@ pub(super) async fn resolve_auth_method(
 
 pub(super) async fn resolve_provider_auth(
     aws: &ModelProviderAwsAuthInfo,
+    events: Option<AwsAuthEventSink>,
 ) -> Result<SharedAuthProvider> {
-    match resolve_auth_method(aws).await? {
+    match resolve_auth_method(aws, events).await? {
         BedrockAuthMethod::EnvBearerToken { token, .. } => Ok(Arc::new(BearerAuthProvider {
             token: Some(token),
             account_id: None,

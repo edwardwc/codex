@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use codex_api::Provider;
 use codex_api::SharedAuthProvider;
+use codex_aws_auth::AwsAuthEventSink;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderInfo;
@@ -115,6 +116,15 @@ pub trait ModelProvider: fmt::Debug + Send + Sync {
     async fn api_auth(&self) -> codex_protocol::error::Result<SharedAuthProvider> {
         let auth = self.auth().await;
         resolve_provider_auth(auth.as_ref(), self.info())
+    }
+
+    /// Returns the auth provider used to attach request credentials, with optional provider
+    /// auth progress reporting for backends that support it.
+    async fn api_auth_with_events(
+        &self,
+        _events: Option<AwsAuthEventSink>,
+    ) -> codex_protocol::error::Result<SharedAuthProvider> {
+        self.api_auth().await
     }
 
     /// Creates the model manager implementation appropriate for this provider.

@@ -1,6 +1,8 @@
 mod config;
+mod credential_process;
 mod signing;
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use aws_credential_types::provider::ProvideCredentials;
@@ -17,6 +19,28 @@ pub struct AwsAuthConfig {
     pub region: Option<String>,
     pub service: String,
 }
+
+/// Progress emitted while Codex resolves AWS credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AwsAuthEvent {
+    ResolvingCredentials {
+        profile: Option<String>,
+        region: Option<String>,
+    },
+    CredentialProcessStarted {
+        profile: String,
+        command_display: String,
+    },
+    CredentialProcessStderrLine {
+        profile: String,
+        line: String,
+    },
+    CredentialsResolved {
+        profile: Option<String>,
+    },
+}
+
+pub type AwsAuthEventSink = Arc<dyn Fn(AwsAuthEvent) + Send + Sync>;
 
 /// Generic HTTP request shape consumed by SigV4 signing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +67,8 @@ pub enum AwsAuthError {
     MissingCredentialsProvider,
     #[error("AWS SDK config did not resolve a region")]
     MissingRegion,
+    #[error("failed to inspect AWS credential_process profile: {0}")]
+    CredentialProcessConfig(String),
     #[error("failed to load AWS credentials: {0}")]
     Credentials(#[from] aws_credential_types::provider::error::CredentialsError),
     #[error("request URL is not a valid URI: {0}")]
@@ -78,9 +104,29 @@ impl std::fmt::Debug for AwsAuthContext {
 
 impl AwsAuthContext {
     pub async fn load(config: AwsAuthConfig) -> Result<Self, AwsAuthError> {
+        Self::load_with_events(config, /*events*/ None).await
+    }
+
+    pub async fn load_with_events(
+        config: AwsAuthConfig,
+        events: Option<AwsAuthEventSink>,
+    ) -> Result<Self, AwsAuthError> {
+        emit(
+            &events,
+            AwsAuthEvent::ResolvingCredentials {
+                profile: config.profile.clone(),
+                region: config.region.clone(),
+            },
+        );
         let sdk_config = config::load_sdk_config(&config).await?;
-        let credentials_provider = config::credentials_provider(&sdk_config)?;
+        let credentials_provider = credentials_provider_for_config(&config, &sdk_config, &events)?;
         let region = config::resolved_region(&sdk_config)?;
+        emit(
+            &events,
+            AwsAuthEvent::CredentialsResolved {
+                profile: config.profile.clone(),
+            },
+        );
 
         Ok(Self {
             credentials_provider,
@@ -111,6 +157,34 @@ impl AwsAuthContext {
     }
 }
 
+fn credentials_provider_for_config(
+    config: &AwsAuthConfig,
+    sdk_config: &aws_config::SdkConfig,
+    events: &Option<AwsAuthEventSink>,
+) -> Result<SharedCredentialsProvider, AwsAuthError> {
+    if let Some(profile) = config.profile.as_ref()
+        && !credential_process::env_credentials_present()
+        && let Some(profile) = credential_process::find_credential_process_profile(profile)
+            .map_err(AwsAuthError::CredentialProcessConfig)?
+    {
+        return Ok(SharedCredentialsProvider::new(
+            credential_process::CodexCredentialProcessProvider::new(
+                profile.profile,
+                profile.command,
+                events.clone(),
+            ),
+        ));
+    }
+
+    config::credentials_provider(sdk_config)
+}
+
+fn emit(events: &Option<AwsAuthEventSink>, event: AwsAuthEvent) {
+    if let Some(events) = events {
+        events(event);
+    }
+}
+
 impl AwsAuthError {
     /// Returns whether retrying the outbound request can reasonably recover from this auth error.
     pub fn is_retryable(&self) -> bool {
@@ -123,6 +197,7 @@ impl AwsAuthError {
             AwsAuthError::EmptyService
             | AwsAuthError::MissingCredentialsProvider
             | AwsAuthError::MissingRegion
+            | AwsAuthError::CredentialProcessConfig(_)
             | AwsAuthError::InvalidUri(_)
             | AwsAuthError::BuildHttpRequest(_)
             | AwsAuthError::InvalidHeaderValue(_)

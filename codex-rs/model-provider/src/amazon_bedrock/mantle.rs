@@ -54,7 +54,7 @@ pub(super) async fn runtime_base_url(aws: &ModelProviderAwsAuthInfo) -> Result<S
 }
 
 async fn resolve_region(aws: &ModelProviderAwsAuthInfo) -> Result<String> {
-    match resolve_auth_method(aws).await? {
+    match resolve_auth_method(aws, /*events*/ None).await? {
         BedrockAuthMethod::EnvBearerToken { region, .. } => Ok(region),
         BedrockAuthMethod::AwsSdkAuth { context } => Ok(context.region().to_string()),
     }
