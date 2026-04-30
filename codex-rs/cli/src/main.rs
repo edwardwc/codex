@@ -450,7 +450,7 @@ struct ExecServerCommand {
     #[arg(
         long = "listen",
         value_name = "URL",
-        default_value = "ws://127.0.0.1:0"
+        default_value = codex_exec_server::DEFAULT_LISTEN_URL
     )]
     listen: String,
 }
@@ -1181,7 +1181,7 @@ async fn cli_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
                 root_remote_auth_token_env.as_deref(),
                 "exec-server",
             )?;
-            run_exec_server_command(cmd, &arg0_paths).await?;
+            run_exec_server_command(cmd, &arg0_paths, &root_config_overrides).await?;
         }
         Some(Subcommand::Features(FeaturesCli { sub })) => match sub {
             FeaturesSubcommand::List => {
@@ -1256,7 +1256,17 @@ async fn cli_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
 async fn run_exec_server_command(
     cmd: ExecServerCommand,
     arg0_paths: &Arg0DispatchPaths,
+    root_config_overrides: &CliConfigOverrides,
 ) -> anyhow::Result<()> {
+    let config_path = match exec_server_config_path(root_config_overrides)? {
+        Some(path) => path,
+        None => find_codex_home()?
+            .join(codex_exec_server::EXEC_SERVER_CONFIG_FILE)
+            .to_path_buf(),
+    };
+    let options = codex_exec_server::ExecServerConfig::load_from_path(&config_path)
+        .await?
+        .into_run_options(&config_path)?;
     let codex_self_exe = arg0_paths
         .codex_self_exe
         .clone()
@@ -1265,9 +1275,24 @@ async fn run_exec_server_command(
         codex_self_exe,
         arg0_paths.codex_linux_sandbox_exe.clone(),
     )?;
-    codex_exec_server::run_main(&cmd.listen, runtime_paths)
+    codex_exec_server::run_main_with_options(&cmd.listen, runtime_paths, options)
         .await
         .map_err(anyhow::Error::from_boxed)
+}
+
+fn exec_server_config_path(
+    root_config_overrides: &CliConfigOverrides,
+) -> anyhow::Result<Option<PathBuf>> {
+    let mut config_path = None;
+    for raw_override in &root_config_overrides.raw_overrides {
+        if raw_override.contains('=') {
+            continue;
+        }
+        if config_path.replace(PathBuf::from(raw_override)).is_some() {
+            anyhow::bail!("codex exec-server accepts at most one --config PATH");
+        }
+    }
+    Ok(config_path)
 }
 
 async fn enable_feature_in_config(interactive: &TuiCli, feature: &str) -> anyhow::Result<()> {
@@ -1812,10 +1837,62 @@ mod tests {
         app_server
     }
 
+    fn exec_server_from_args(args: &[&str]) -> (ExecServerCommand, CliConfigOverrides) {
+        let cli = MultitoolCli::try_parse_from(args).expect("parse");
+        let Subcommand::ExecServer(exec_server) = cli.subcommand.expect("exec-server present")
+        else {
+            unreachable!()
+        };
+        (exec_server, cli.config_overrides)
+    }
+
     fn default_app_server_socket_path() -> AbsolutePathBuf {
         let codex_home = find_codex_home().expect("codex home");
         codex_app_server::app_server_control_socket_path(&codex_home)
             .expect("default app-server socket path")
+    }
+
+    #[test]
+    fn exec_server_defaults_config_path_to_none() {
+        let (exec_server, config_overrides) =
+            exec_server_from_args(["codex", "exec-server"].as_ref());
+
+        assert_eq!(exec_server.listen, "ws://127.0.0.1:0");
+        assert_eq!(
+            exec_server_config_path(&config_overrides).expect("config path"),
+            None
+        );
+    }
+
+    #[test]
+    fn exec_server_parses_config_path() {
+        let (_exec_server, config_overrides) =
+            exec_server_from_args(["codex", "exec-server", "--config", "/tmp/exec.toml"].as_ref());
+
+        assert_eq!(
+            exec_server_config_path(&config_overrides).expect("config path"),
+            Some(PathBuf::from("/tmp/exec.toml"))
+        );
+    }
+
+    #[test]
+    fn exec_server_ignores_normal_config_overrides() {
+        let (_exec_server, config_overrides) = exec_server_from_args(
+            [
+                "codex",
+                "-c",
+                "model=\"gpt-5\"",
+                "exec-server",
+                "-c",
+                "graceful_shutdown_timeout_ms=1",
+            ]
+            .as_ref(),
+        );
+
+        assert_eq!(
+            exec_server_config_path(&config_overrides).expect("config path"),
+            None
+        );
     }
 
     #[test]

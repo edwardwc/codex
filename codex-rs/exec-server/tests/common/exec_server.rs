@@ -60,7 +60,81 @@ pub(crate) async fn exec_server() -> anyhow::Result<ExecServerHarness> {
     exec_server_with_env(std::iter::empty::<(&str, &str)>()).await
 }
 
+pub(crate) async fn exec_server_with_codex_config(
+    config_contents: &str,
+) -> anyhow::Result<ExecServerHarness> {
+    spawn_exec_server(
+        std::iter::empty::<(&str, &str)>(),
+        SpawnExecServerOptions {
+            codex_config_contents: Some(config_contents.as_bytes()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn exec_server_with_config(
+    config_contents: &str,
+) -> anyhow::Result<ExecServerHarness> {
+    spawn_exec_server(
+        std::iter::empty::<(&str, &str)>(),
+        SpawnExecServerOptions {
+            exec_server_config_contents: Some(config_contents.as_bytes()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn exec_server_with_default_and_cli_config(
+    default_config_contents: &str,
+    cli_config_contents: &str,
+) -> anyhow::Result<ExecServerHarness> {
+    spawn_exec_server(
+        std::iter::empty::<(&str, &str)>(),
+        SpawnExecServerOptions {
+            exec_server_config_contents: Some(default_config_contents.as_bytes()),
+            cli_config_contents: Some(cli_config_contents.as_bytes()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn exec_server_with_root_config_override(
+    override_arg: &str,
+) -> anyhow::Result<ExecServerHarness> {
+    spawn_exec_server(
+        std::iter::empty::<(&str, &str)>(),
+        SpawnExecServerOptions {
+            root_config_override: Some(override_arg.to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
 pub(crate) async fn exec_server_with_env<I, K, V>(env: I) -> anyhow::Result<ExecServerHarness>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
+{
+    spawn_exec_server(env, SpawnExecServerOptions::default()).await
+}
+
+#[derive(Default)]
+struct SpawnExecServerOptions<'a> {
+    exec_server_config_contents: Option<&'a [u8]>,
+    codex_config_contents: Option<&'a [u8]>,
+    cli_config_contents: Option<&'a [u8]>,
+    root_config_override: Option<String>,
+}
+
+async fn spawn_exec_server<I, K, V>(
+    env: I,
+    options: SpawnExecServerOptions<'_>,
+) -> anyhow::Result<ExecServerHarness>
 where
     I: IntoIterator<Item = (K, V)>,
     K: AsRef<std::ffi::OsStr>,
@@ -68,8 +142,33 @@ where
 {
     let helper_paths = test_codex_helper_paths()?;
     let codex_home = TempDir::new()?;
+    if let Some(config_contents) = options.exec_server_config_contents {
+        tokio::fs::write(
+            codex_home
+                .path()
+                .join(codex_exec_server::EXEC_SERVER_CONFIG_FILE),
+            config_contents,
+        )
+        .await?;
+    }
+    if let Some(config_contents) = options.codex_config_contents {
+        tokio::fs::write(codex_home.path().join("config.toml"), config_contents).await?;
+    }
+    let cli_config_path = if let Some(config_contents) = options.cli_config_contents {
+        let path = codex_home.path().join("custom-exec-server.toml");
+        tokio::fs::write(&path, config_contents).await?;
+        Some(path)
+    } else {
+        None
+    };
     let mut child = Command::new(&helper_paths.codex_exe);
+    if let Some(override_arg) = options.root_config_override {
+        child.args(["-c", &override_arg]);
+    }
     child.args(["exec-server", "--listen", "ws://127.0.0.1:0"]);
+    if let Some(cli_config_path) = &cli_config_path {
+        child.arg("--config").arg(cli_config_path);
+    }
     child.stdin(Stdio::null());
     child.stdout(Stdio::piped());
     child.stderr(Stdio::inherit());
@@ -174,6 +273,55 @@ impl ExecServerHarness {
         timeout(CONNECT_TIMEOUT, self.child.wait())
             .await
             .map_err(|_| anyhow!("timed out waiting for exec-server shutdown"))??;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn send_sigint(&mut self) -> anyhow::Result<()> {
+        self.send_signal("INT")
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn send_sigterm(&mut self) -> anyhow::Result<()> {
+        self.send_signal("TERM")
+    }
+
+    #[cfg(unix)]
+    fn send_signal(&mut self, signal: &str) -> anyhow::Result<()> {
+        let pid = self
+            .child
+            .id()
+            .ok_or_else(|| anyhow!("exec-server process has no pid"))?;
+        let status = std::process::Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(pid.to_string())
+            .status()?;
+        if !status.success() {
+            return Err(anyhow!(
+                "failed to send SIG{signal} to exec-server pid {pid}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn wait_for_exit(
+        &mut self,
+        timeout_duration: Duration,
+    ) -> anyhow::Result<std::process::ExitStatus> {
+        timeout(timeout_duration, self.child.wait())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for exec-server shutdown"))?
+            .map_err(Into::into)
+    }
+
+    pub(crate) async fn assert_still_running_for(
+        &mut self,
+        duration: Duration,
+    ) -> anyhow::Result<()> {
+        sleep(duration).await;
+        if let Some(status) = self.child.try_wait()? {
+            return Err(anyhow!("exec-server exited early with status {status}"));
+        }
         Ok(())
     }
 

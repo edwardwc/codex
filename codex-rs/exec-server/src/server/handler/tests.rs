@@ -10,12 +10,14 @@ use super::ExecServerHandler;
 use crate::ExecServerRuntimePaths;
 use crate::ProcessId;
 use crate::protocol::ExecParams;
+use crate::protocol::HttpRequestParams;
 use crate::protocol::InitializeParams;
 use crate::protocol::ReadParams;
 use crate::protocol::ReadResponse;
 use crate::protocol::TerminateParams;
 use crate::protocol::TerminateResponse;
 use crate::rpc::RpcNotificationSender;
+use crate::server::drain::DrainState;
 use crate::server::session_registry::SessionRegistry;
 
 fn exec_params(process_id: &str) -> ExecParams {
@@ -76,10 +78,16 @@ fn test_runtime_paths() -> ExecServerRuntimePaths {
 }
 
 async fn initialized_handler() -> Arc<ExecServerHandler> {
+    initialized_handler_with_drain().await.0
+}
+
+async fn initialized_handler_with_drain() -> (Arc<ExecServerHandler>, Arc<DrainState>) {
     let (outgoing_tx, _outgoing_rx) = mpsc::channel(16);
     let registry = SessionRegistry::new();
+    let drain_state = DrainState::new();
     let handler = Arc::new(ExecServerHandler::new(
         registry,
+        Arc::clone(&drain_state),
         RpcNotificationSender::new(outgoing_tx),
         test_runtime_paths(),
     ));
@@ -92,7 +100,7 @@ async fn initialized_handler() -> Arc<ExecServerHandler> {
         .expect("initialize");
     Uuid::parse_str(&initialize_response.session_id).expect("session id should be a UUID");
     handler.initialized().expect("initialized");
-    handler
+    (handler, drain_state)
 }
 
 #[tokio::test]
@@ -120,6 +128,35 @@ async fn duplicate_process_ids_allow_only_one_successful_start() {
     assert_eq!(error.message, "process proc-1 already exists");
 
     tokio::time::sleep(Duration::from_millis(150)).await;
+    handler.shutdown().await;
+}
+
+#[tokio::test]
+async fn draining_rejects_http_requests() {
+    let (handler, drain_state) = initialized_handler_with_drain().await;
+    drain_state.begin();
+
+    let err = handler
+        .http_request(
+            codex_app_server_protocol::RequestId::Integer(1),
+            HttpRequestParams {
+                method: "GET".to_string(),
+                url: "http://127.0.0.1/".to_string(),
+                headers: Vec::new(),
+                body: None,
+                timeout_ms: None,
+                request_id: "http-drain-rejected".to_string(),
+                stream_response: false,
+            },
+        )
+        .await
+        .expect_err("http/request should fail while draining");
+
+    assert_eq!(err.code, -32600);
+    assert_eq!(
+        err.message,
+        "exec-server is draining; new HTTP requests are not accepted"
+    );
     handler.shutdown().await;
 }
 
@@ -158,6 +195,7 @@ async fn long_poll_read_fails_after_session_resume() {
     let registry = SessionRegistry::new();
     let first_handler = Arc::new(ExecServerHandler::new(
         Arc::clone(&registry),
+        DrainState::new(),
         RpcNotificationSender::new(first_tx),
         test_runtime_paths(),
     ));
@@ -198,6 +236,7 @@ async fn long_poll_read_fails_after_session_resume() {
     let (second_tx, _second_rx) = mpsc::channel(16);
     let second_handler = Arc::new(ExecServerHandler::new(
         registry,
+        DrainState::new(),
         RpcNotificationSender::new(second_tx),
         test_runtime_paths(),
     ));
@@ -231,6 +270,7 @@ async fn active_session_resume_is_rejected() {
     let registry = SessionRegistry::new();
     let first_handler = Arc::new(ExecServerHandler::new(
         Arc::clone(&registry),
+        DrainState::new(),
         RpcNotificationSender::new(first_tx),
         test_runtime_paths(),
     ));
@@ -245,6 +285,7 @@ async fn active_session_resume_is_rejected() {
     let (second_tx, _second_rx) = mpsc::channel(16);
     let second_handler = Arc::new(ExecServerHandler::new(
         registry,
+        DrainState::new(),
         RpcNotificationSender::new(second_tx),
         test_runtime_paths(),
     ));
@@ -273,6 +314,7 @@ async fn output_and_exit_are_retained_after_notification_receiver_closes() {
     let (outgoing_tx, outgoing_rx) = mpsc::channel(16);
     let handler = Arc::new(ExecServerHandler::new(
         SessionRegistry::new(),
+        DrainState::new(),
         RpcNotificationSender::new(outgoing_tx),
         test_runtime_paths(),
     ));
