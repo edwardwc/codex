@@ -29,11 +29,7 @@ impl Session {
             .services
             .environment_manager
             .default_environment()
-            .ok_or_else(|| {
-                CodexErr::InvalidRequest(
-                    "MCP runtime environment requires a default environment".to_string(),
-                )
-            })?;
+            .unwrap_or_else(|| self.services.environment_manager.local_environment());
 
         Ok(McpRuntimeEnvironment::new(
             default_environment,
