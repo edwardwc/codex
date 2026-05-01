@@ -44,6 +44,7 @@ mod desktop_app;
 mod marketplace_cmd;
 mod mcp_cmd;
 mod responses_cmd;
+mod session_transfer;
 #[cfg(not(windows))]
 mod wsl_paths;
 
@@ -51,6 +52,7 @@ use crate::marketplace_cmd::MarketplaceCli;
 use crate::mcp_cmd::McpCli;
 use crate::responses_cmd::ResponsesCommand;
 use crate::responses_cmd::run_responses_command;
+use crate::session_transfer::SessionTransferCli;
 
 use codex_core::build_models_manager;
 use codex_core::clear_memory_roots_contents;
@@ -154,6 +156,9 @@ enum Subcommand {
 
     /// Fork a previous interactive session (picker by default; use --last to fork the most recent).
     Fork(ForkCommand),
+
+    /// Export and import local session logs.
+    Session(SessionTransferCli),
 
     /// [EXPERIMENTAL] Browse tasks from Codex Cloud and apply changes locally.
     #[clap(name = "cloud", alias = "cloud-tasks")]
@@ -931,6 +936,18 @@ async fn cli_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             )
             .await?;
             handle_app_exit(exit_info)?;
+        }
+        Some(Subcommand::Session(mut session_cli)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "session",
+            )?;
+            prepend_config_flags(
+                &mut session_cli.config_overrides,
+                root_config_overrides.clone(),
+            );
+            session_cli.run().await?;
         }
         Some(Subcommand::Login(mut login_cli)) => {
             reject_remote_mode_for_subcommand(
