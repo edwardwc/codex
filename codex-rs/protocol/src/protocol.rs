@@ -5118,6 +5118,7 @@ mod tests {
             turn_id: None,
             trace_id: None,
             cwd: test_path_buf("/tmp"),
+            environments: None,
             current_date: None,
             timezone: None,
             approval_policy: AskForApproval::Never,
